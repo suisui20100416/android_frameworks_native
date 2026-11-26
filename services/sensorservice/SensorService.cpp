@@ -47,6 +47,7 @@
 #include "OrientationSensor.h"
 #include "RotationVectorSensor.h"
 #include "SensorFusion.h"
+#include <cutils/properties.h>
 #include "SensorService.h"
 
 namespace android {
@@ -71,6 +72,12 @@ SensorService::SensorService()
 void SensorService::onFirstRef()
 {
     ALOGD("nuSensorService starting...");
+
+    {
+        char hw[PROP_VALUE_MAX];
+        property_get("ro.hardware", hw, "");
+        mLcHandleFix = (strcmp(hw, "leadcoreinnopower") == 0);
+    }
 
     SensorDevice& dev(SensorDevice::getInstance());
 
@@ -349,6 +356,19 @@ bool SensorService::threadLoop()
         if (count<0) {
             ALOGE("sensor poll failed (%s)", strerror(-count));
             break;
+        }
+        if (mLcHandleFix && count > 0) {
+            // Remap HAL event handles (Invensense ID_*) to the handles
+            // exposed in the sensor list (Leadcore numbering).
+            for (int i = 0; i < count; i++) {
+                if (buffer[i].type == SENSOR_TYPE_META_DATA) continue;
+                for (size_t j = 0; j < mSensorList.size(); j++) {
+                    if (mSensorList[j].getType() == buffer[i].type) {
+                        buffer[i].sensor = mSensorList[j].getHandle();
+                        break;
+                    }
+                }
+            }
         }
 
         // Poll has returned. Hold a wakelock.

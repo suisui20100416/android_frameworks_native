@@ -68,6 +68,10 @@ class SensorService :
 
     // ISensorServer interface
     virtual Vector<Sensor> getSensorList();
+
+    // leadcore: HAL event 'sensor' field uses Invensense ID_* while the
+    // sensor list exposes Leadcore's own handles; remap events by type.
+    bool mLcHandleFix;
     virtual sp<ISensorEventConnection> createSensorEventConnection();
     virtual status_t dump(int fd, const Vector<String16>& args);
 
