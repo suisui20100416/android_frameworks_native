@@ -25,6 +25,7 @@
 #include <system/graphics.h>
 
 #include <ui/Fence.h>
+#include <ui/GraphicBuffer.h>
 
 #include <utils/BitSet.h>
 #include <utils/Condition.h>
@@ -401,6 +402,10 @@ private:
     EventHandler&                   mEventHandler;
     size_t                          mVSyncCounts[HWC_NUM_PHYSICAL_DISPLAY_TYPES];
     sp<VSyncThread>                 mVSyncThread;
+    // CM_AGS_W09: 用于替换 dim 层（无 buffer 的 solid-color 层）的静态
+    // 不透明黑色 RGBA buffer，避免走华为 sdm HWC 的 SolidFillLayers
+    // 缺陷路径（弹窗 dim 背景闪烁）。
+    sp<GraphicBuffer>               mDimBuffer;
     bool                            mDebugForceFakeVSync;
     BitSet32                        mAllocatedDisplayIDs;
 

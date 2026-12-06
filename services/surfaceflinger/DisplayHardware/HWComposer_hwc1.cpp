@@ -718,6 +718,77 @@ status_t HWComposer::prepare() {
         }
     }
 
+    // CM_AGS_W09: 华为 sdm HWC 对无 buffer 的 solid-color 层（WindowManager
+    // DimLayer，setDim 会置 flags 0x80000000）走 HWCColorManager 的
+    // SolidFillLayers 路径合成时存在缺陷：弹窗的 dim 背景会闪烁（压暗层
+    // 消失/恢复原亮度/偏色）。给这类层填一块静态不透明黑色 RGBA buffer，
+    // 使其按普通 RGBA 层由 HWC overlay 合成（透明度仍由 planeAlpha 表达），
+    // 绕开 solid-fill 路径。若 buffer 分配失败则回退 HWC_SKIP_LAYER
+    // （HWC 整体 GPU 回退，功能正确）。
+    bool dimBufferOk = true;
+    for (size_t i = 0; i < mNumDisplays && dimBufferOk; i++) {
+        DisplayData& ddisp(mDisplayData[i]);
+        if (ddisp.list == NULL) continue;
+        for (size_t j = 0; j < ddisp.list->numHwLayers; j++) {
+            hwc_layer_1_t& l = ddisp.list->hwLayers[j];
+            if (!(l.flags & 0x80000000)) continue;
+            if (mDimBuffer == NULL) {
+                uint32_t w = getWidth(i);
+                uint32_t h = getHeight(i);
+                sp<GraphicBuffer> buf = new GraphicBuffer(w, h,
+                        PIXEL_FORMAT_RGBA_8888,
+                        GraphicBuffer::USAGE_HW_COMPOSER |
+                        GraphicBuffer::USAGE_SW_WRITE_OFTEN);
+                if (buf->initCheck() == NO_ERROR) {
+                    void* vaddr = NULL;
+                    if (buf->lock(GraphicBuffer::USAGE_SW_WRITE_OFTEN, &vaddr) == NO_ERROR) {
+                        uint32_t* p = (uint32_t*)vaddr;
+                        for (size_t k = 0; k < (size_t)w * h; k++) {
+                            p[k] = 0xFF000000;  // 不透明黑
+                        }
+                        buf->unlock();
+                        mDimBuffer = buf;
+                    }
+                }
+            }
+            if (mDimBuffer == NULL) {
+                dimBufferOk = false;
+                break;
+            }
+            l.handle = mDimBuffer->handle;
+            l.flags &= ~0x80000000;
+#ifdef QTI_BSP
+            l.color.r = 0;
+            l.color.g = 0;
+            l.color.b = 0;
+            l.color.a = 0;
+#endif
+            l.blending = HWC_BLENDING_PREMULT;
+            l.sourceCrop.left = 0;
+            l.sourceCrop.top = 0;
+            l.sourceCrop.right = (int32_t)getWidth(i);
+            l.sourceCrop.bottom = (int32_t)getHeight(i);
+            l.sourceCropf.left = 0.0f;
+            l.sourceCropf.top = 0.0f;
+            l.sourceCropf.right = (float)getWidth(i);
+            l.sourceCropf.bottom = (float)getHeight(i);
+            l.acquireFenceFd = -1;
+        }
+    }
+    if (!dimBufferOk) {
+        for (size_t i = 0; i < mNumDisplays; i++) {
+            DisplayData& ddisp(mDisplayData[i]);
+            if (ddisp.list == NULL) continue;
+            for (size_t j = 0; j < ddisp.list->numHwLayers; j++) {
+                hwc_layer_1_t& l = ddisp.list->hwLayers[j];
+                if (l.handle == NULL &&
+                    l.compositionType != HWC_FRAMEBUFFER_TARGET) {
+                    l.flags |= HWC_SKIP_LAYER;
+                }
+            }
+        }
+    }
+
     int err = mHwc->prepare(mHwc, mNumDisplays, mLists);
     ALOGE_IF(err, "HWComposer: prepare failed (%s)", strerror(-err));
 
