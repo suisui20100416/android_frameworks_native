@@ -122,7 +122,15 @@ private:
 
             uint32_t                    refs;
             bool                        eglIsInitialized;
-    mutable std::mutex                  lock;
+    /* lte26007: Mali r4p1 (CM11-era blob) re-enters the framework from inside its
+     * own eglGetDisplay/eglInitialize -- e.g. blob eglGetDisplay() calls back into
+     * framework eglGetDisplay() -> egl_display_t::getPlatformDisplay() while the
+     * first call still holds the non-recursive mutex.  That self-deadlocks every
+     * EGL user (zygote, surfaceflinger: futex value=2 on sDisplay[0].lock, both
+     * processes stuck before /dev/mali0 is ever opened).  A recursive mutex makes
+     * the re-entry safe.  refLock never re-enters and stays std::mutex because
+     * libc++ condition_variable::wait() only accepts unique_lock<std::mutex>. */
+    mutable std::recursive_mutex        lock;
     mutable std::mutex                  refLock;
     mutable std::condition_variable     refCond;
             std::unordered_set<egl_object_t*> objects;

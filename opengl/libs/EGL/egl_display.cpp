@@ -105,17 +105,17 @@ egl_display_t* egl_display_t::get(EGLDisplay dpy) {
 }
 
 void egl_display_t::addObject(egl_object_t* object) {
-    std::lock_guard<std::mutex> _l(lock);
+    std::lock_guard<std::recursive_mutex> _l(lock);
     objects.insert(object);
 }
 
 void egl_display_t::removeObject(egl_object_t* object) {
-    std::lock_guard<std::mutex> _l(lock);
+    std::lock_guard<std::recursive_mutex> _l(lock);
     objects.erase(object);
 }
 
 bool egl_display_t::getObject(egl_object_t* object) const {
-    std::lock_guard<std::mutex> _l(lock);
+    std::lock_guard<std::recursive_mutex> _l(lock);
     if (objects.find(object) != objects.end()) {
         if (object->getDisplay() == this) {
             object->incRef();
@@ -210,7 +210,7 @@ static EGLDisplay getPlatformDisplayAngle(EGLNativeDisplayType display, egl_conn
 
 EGLDisplay egl_display_t::getPlatformDisplay(EGLNativeDisplayType display,
                                              const EGLAttrib* attrib_list) {
-    std::lock_guard<std::mutex> _l(lock);
+    std::lock_guard<std::recursive_mutex> _l(lock);
     ATRACE_CALL();
 
     // get our driver loader
@@ -228,22 +228,28 @@ EGLDisplay egl_display_t::getPlatformDisplay(EGLNativeDisplayType display,
             }
         }
         if (dpy == EGL_NO_DISPLAY) {
-            // NOTE: eglGetPlatformDisplay with a empty attribute list
-            // behaves the same as eglGetDisplay
-            if (cnx->egl.eglGetPlatformDisplay) {
-                dpy = cnx->egl.eglGetPlatformDisplay(EGL_PLATFORM_ANDROID_KHR, display,
-                                                     attrib_list);
-            }
+            /* lte26007: never call cnx->egl.eglGetPlatformDisplay for the legacy
+             * Mali r4p1 blob.  The blob does not export the symbol, yet its
+             * DT_NEEDED chain includes libEGL.so, so however the loader resolves
+             * the slot (dlsym fall-through or the blob's eglGetProcAddress) the
+             * pointer can end up being the framework's own eglGetPlatformDisplay.
+             * Calling it re-enters egl_display_t::getPlatformDisplay() while it
+             * still holds sDisplay[0].lock: with the original std::mutex that
+             * self-deadlocked zygote and surfaceflinger (futex value=2, before
+             * /dev/mali0 was ever opened), and with a recursive mutex it recursed
+             * 255+ frames until pthread hit the recursive-lock count and aborted
+             * ("recursive_mutex lock failed: Try again").  Legacy drivers are
+             * served by the plain eglGetDisplay fallback below, which the blob
+             * exports itself. */
+            (void)cnx;
 
             // It is possible that eglGetPlatformDisplay does not have a
             // working implementation for Android platform; in that case,
             // one last fallback to eglGetDisplay
-            if(dpy == EGL_NO_DISPLAY) {
-                if (attrib_list) {
-                    ALOGW("getPlatformDisplay: unexpected attribute list, attributes ignored");
-                }
-                dpy = cnx->egl.eglGetDisplay(display);
+            if (attrib_list) {
+                ALOGW("getPlatformDisplay: unexpected attribute list, attributes ignored");
             }
+            dpy = cnx->egl.eglGetDisplay(display);
         }
 
         disp.dpy = dpy;
@@ -283,7 +289,7 @@ EGLBoolean egl_display_t::initialize(EGLint *major, EGLint *minor) {
     }
 
     { // scope for lock
-        std::lock_guard<std::mutex> _l(lock);
+        std::lock_guard<std::recursive_mutex> _l(lock);
 
         setGLHooksThreadSpecific(&gHooksNoContext);
 
@@ -459,7 +465,7 @@ EGLBoolean egl_display_t::terminate() {
     EGLBoolean res = EGL_FALSE;
 
     { // scope for lock
-        std::lock_guard<std::mutex> _l(lock);
+        std::lock_guard<std::recursive_mutex> _l(lock);
 
         egl_connection_t* const cnx = &gEGLImpl;
         if (cnx->dso && disp.state == egl_display_t::INITIALIZED) {
@@ -521,7 +527,7 @@ void egl_display_t::loseCurrentImpl(egl_context_t * cur_c)
     SurfaceRef _cur_d(cur_c ? get_surface(cur_c->draw) : nullptr);
 
     { // scope for the lock
-        std::lock_guard<std::mutex> _l(lock);
+        std::lock_guard<std::recursive_mutex> _l(lock);
         cur_c->onLooseCurrent();
 
     }
@@ -547,7 +553,7 @@ EGLBoolean egl_display_t::makeCurrent(egl_context_t* c, egl_context_t* cur_c,
     SurfaceRef _cur_d(cur_c ? get_surface(cur_c->draw) : nullptr);
 
     { // scope for the lock
-        std::lock_guard<std::mutex> _l(lock);
+        std::lock_guard<std::recursive_mutex> _l(lock);
         if (c) {
             result = c->cnx->egl.eglMakeCurrent(
                     disp.dpy, impl_draw, impl_read, impl_ctx);

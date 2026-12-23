@@ -408,6 +408,22 @@ void Loader::init_api(void* dso,
                 //ALOGD_IF(f, "found <%s> instead", scrap);
             }
         }
+        /* lte26007: guard against the dlsym resolution falling through to the
+         * framework's own exports.  The Mali r4p1 blob's DT_NEEDED chain includes
+         * libEGL.so/libGLESv1_CM.so/libGLESv2.so, so for every entry the old blob
+         * does not export itself (eglGetPlatformDisplay, eglCreateSync, ...) the
+         * dlsym() above finds the framework's own symbol and cnx->egl.* pointed
+         * back into the framework -- egl_display_t::getPlatformDisplay() then
+         * called that pointer while holding sDisplay[0].lock: with the original
+         * std::mutex the same-thread re-entry deadlocked every EGL user (zygote,
+         * surfaceflinger, futex value=2, before /dev/mali0 was ever opened); with
+         * a recursive mutex it recursed 255 frames deep and aborted.  Treat such
+         * a resolution as if the driver did not implement the entry. */
+        if (f != nullptr &&
+            f == (__eglMustCastToProperFunctionPointerType)dlsym(RTLD_DEFAULT, name)) {
+            ALOGD("Loader: %s resolves to the framework itself, treating as missing", name);
+            f = nullptr;
+        }
         if (f == nullptr) {
             //ALOGD("%s", name);
             f = (__eglMustCastToProperFunctionPointerType)gl_unimplemented;
@@ -741,6 +757,28 @@ void Loader::initialize_api(void* dso, egl_connection_t* cnx, uint32_t mask) {
                 f = getProcAddress(name);
                 if (f == nullptr) {
                     f = (__eglMustCastToProperFunctionPointerType)nullptr;
+                }
+            }
+            /* lte26007: EGL entries need the same framework self-resolution guard
+             * as GLES in init_api().  The legacy Mali r4p1 blob does not export
+             * EGL_KHR_swap_buffers_with_damage (eglSwapBuffersWithDamageKHR) and
+             * its eglGetProcAddress() falls back to the framework's own public
+             * symbol.  cnx->egl.eglSwapBuffersWithDamageKHR then pointed at the
+             * framework's eglSwapBuffersWithDamageKHR; eglSwapBuffersWithDamageKHRImpl
+             * called it with the vendor display pointer (dp->disp.dpy), which
+             * validate_display() rejected with EGL_BAD_DISPLAY (3008) - every
+             * HWUI RenderThread aborted on its first swapBuffers (SystemUI,
+             * Settings and eventually system_server's crash dialog -> zygote
+             * restart loop).  Treat any pointer back into the framework as if
+             * the driver did not implement the entry; impls then fall back to
+             * the driver's eglSwapBuffers (which the blob does export). */
+            if (f != nullptr) {
+                __eglMustCastToProperFunctionPointerType self_ptr =
+                    (__eglMustCastToProperFunctionPointerType)dlsym(RTLD_DEFAULT, name);
+                if (self_ptr != nullptr && f == self_ptr) {
+                    ALOGV("Loader: EGL %s resolves to framework itself, treating as missing",
+                          name);
+                    f = nullptr;
                 }
             }
             *curr++ = f;

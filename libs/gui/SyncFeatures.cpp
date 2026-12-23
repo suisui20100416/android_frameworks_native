@@ -21,6 +21,8 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
+#include <sys/system_properties.h>
+
 #include <utils/Log.h>
 #include <utils/Singleton.h>
 #include <utils/String8.h>
@@ -47,6 +49,17 @@ SyncFeatures::SyncFeatures() : Singleton<SyncFeatures>(),
         // extension to create Android native fences to signal when all
         // GLES reads for a given buffer have completed.
         mHasNativeFenceSync = true;
+    }
+    // lte26007 (Leadcore LC1860, kernel 3.10): Mali r4p1 宣称支持
+    // EGL_ANDROID_native_fence_sync，但内核没有 sync/sw_sync 框架，
+    // eglDupNativeFenceFDANDROID() 恒返回 -1（eglGetError() 仍为
+    // EGL_SUCCESS），导致 GLConsumer::syncForReleaseLocked 每帧失败，
+    // Camera2 预览 updateTexImage 抛 RuntimeException。强制回退到
+    // 不依赖内核 fence fd 的 EGL_KHR_fence_sync 路径。
+    char hw[PROP_VALUE_MAX];
+    if (__system_property_get("ro.hardware", hw) > 0 &&
+        strcmp(hw, "leadcoreinnopower") == 0) {
+        mHasNativeFenceSync = false;
     }
     if (strstr(exts, "EGL_KHR_fence_sync")) {
         mHasFenceSync = true;

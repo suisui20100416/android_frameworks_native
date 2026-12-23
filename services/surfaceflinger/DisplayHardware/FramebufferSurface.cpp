@@ -67,9 +67,17 @@ FramebufferSurface::FramebufferSurface(HWComposer& hwc, DisplayId displayId,
 
     mName = "FramebufferSurface";
     mConsumer->setConsumerName(mName);
-    mConsumer->setConsumerUsageBits(GRALLOC_USAGE_HW_FB |
-                                       GRALLOC_USAGE_HW_RENDER |
-                                       GRALLOC_USAGE_HW_COMPOSER);
+    /* lte26007 H28（2026-12-20）：恢复 GRALLOC_USAGE_HW_FB，启用 fb0 直通。
+     * 联芯 gralloc.lc1860 在 usage 含 HW_FB 时分配 fb0 三个物理槽位之一的
+     * framebuffer handle（flags bit0=PRIV_FLAGS_FRAMEBUFFER，share_fd 为
+     * fb0 的 dmabuf，h+0xd0=槽位偏移），HWC fb_post 对这类 handle 只做
+     * yoffset 翻页、不再 CPU memcpy 3.7MB。Q mapper 的 registerBuffer 会
+     * 拒绝 framebuffer handle，已在 mapper Gralloc0Hal 放行该类型。
+     * 原先 SW_READ_OFTEN 是为 CPU memcpy 路径设 cached mapping，此处改由
+     * GPU 直接写入 fb0 dmabuf，不再需要。 */
+    mConsumer->setConsumerUsageBits(GRALLOC_USAGE_HW_RENDER |
+                                       GRALLOC_USAGE_HW_COMPOSER |
+                                       GRALLOC_USAGE_HW_FB);
     const auto& activeConfig = mHwc.getActiveConfig(displayId);
     mConsumer->setDefaultBufferSize(activeConfig->getWidth(),
             activeConfig->getHeight());
